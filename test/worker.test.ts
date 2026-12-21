@@ -1,0 +1,215 @@
+import { exports } from "cloudflare:workers";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type {
+  ServerMessage,
+  SnapshotMessage,
+  TimerAction,
+} from "../src/shared/timer.ts";
+
+const ORIGIN = "https://koku.test";
+
+async function call(path: string, init?: RequestInit): Promise<Response> {
+  return exports.default.fetch(new Request(`${ORIGIN}${path}`, init));
+}
+
+async function postAction(action: TimerAction): Promise<Response> {
+  return call("/api/action", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action }),
+  });
+}
+
+async function readSnapshot(response: Response): Promise<SnapshotMessage> {
+  return (await response.json()) as SnapshotMessage;
+}
+
+interface TestSocket {
+  socket: WebSocket;
+  waitFor(
+    predicate?: (message: ServerMessage) => boolean,
+  ): Promise<ServerMessage>;
+}
+
+interface Waiter {
+  predicate: (message: ServerMessage) => boolean;
+  resolve: (message: ServerMessage) => void;
+  reject: (error: Error) => void;
+  timeout: ReturnType<typeof setTimeout>;
+}
+
+async function openSocket(): Promise<TestSocket> {
+  const response = await exports.default.fetch(
+    new Request(`${ORIGIN}/api/ws`, { headers: { Upgrade: "websocket" } }),
+  );
+  expect(response.status).toBe(101);
+  const socket = response.webSocket;
+  if (!socket) throw new Error("WebSocket upgrade did not return a socket");
+
+  const queue: ServerMessage[] = [];
+  const waiters: Waiter[] = [];
+
+  socket.addEventListener("message", (event: MessageEvent) => {
+    const message = JSON.parse(String(event.data)) as ServerMessage;
+    const index = waiters.findIndex((waiter) => waiter.predicate(message));
+    if (index === -1) {
+      queue.push(message);
+      return;
+    }
+    const [waiter] = waiters.splice(index, 1);
+    clearTimeout(waiter.timeout);
+    waiter.resolve(message);
+  });
+
+  socket.accept();
+
+  return {
+    socket,
+    waitFor(predicate = () => true) {
+      const index = queue.findIndex((message) => predicate(message));
+      if (index !== -1) {
+        const [message] = queue.splice(index, 1);
+        return Promise.resolve(message);
+      }
+      return new Promise((resolve, reject) => {
+        const waiter: Waiter = {
+          predicate,
+          resolve,
+          reject,
+          timeout: setTimeout(() => {
+            const waiterIndex = waiters.indexOf(waiter);
+            if (waiterIndex !== -1) waiters.splice(waiterIndex, 1);
+            reject(new Error("Timed out waiting for a WebSocket message"));
+          }, 3_000),
+        };
+        waiters.push(waiter);
+      });
+    },
+  };
+}
+
+beforeEach(async () => {
+  await postAction("reset");
+});
+
+const sockets: WebSocket[] = [];
+
+afterEach(() => {
+  for (const socket of sockets.splice(0)) {
+    try {
+      socket.close(1000, "test finished");
+    } catch {
+      // Already closed.
+    }
+  }
+});
+
+describe("timer API", () => {
+  it("returns the shared state and applies actions", async () => {
+    const initialResponse = await call("/api/state");
+    expect(initialResponse.status).toBe(200);
+    expect(initialResponse.headers.get("Cache-Control")).toBe("no-store");
+    const initial = await readSnapshot(initialResponse);
+    expect(initial.state).toEqual({
+      running: false,
+      startedAt: null,
+      accumulatedMs: 0,
+      revision: initial.state.revision,
+    });
+    expect(typeof initial.serverNow).toBe("number");
+
+    const startResponse = await postAction("start");
+    expect(startResponse.status).toBe(200);
+    const started = await readSnapshot(startResponse);
+    expect(started.state.running).toBe(true);
+    expect(started.state.startedAt).toBeTypeOf("number");
+
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    const pauseResponse = await postAction("pause");
+    const paused = await readSnapshot(pauseResponse);
+    expect(paused.state.running).toBe(false);
+    expect(paused.state.startedAt).toBeNull();
+    expect(paused.state.accumulatedMs).toBeGreaterThan(0);
+    expect(paused.state.revision).toBeGreaterThan(started.state.revision);
+
+    const resetResponse = await postAction("reset");
+    const reset = await readSnapshot(resetResponse);
+    expect(reset.state.running).toBe(false);
+    expect(reset.state.accumulatedMs).toBe(0);
+    expect(reset.state.revision).toBeGreaterThan(paused.state.revision);
+  });
+
+  it("rejects malformed requests", async () => {
+    expect((await call("/api/unknown")).status).toBe(404);
+    expect((await call("/api/action")).status).toBe(405);
+    expect((await call("/api/state", { method: "POST" })).status).toBe(405);
+    expect((await call("/api/ws")).status).toBe(426);
+
+    const invalidJson = await call("/api/action", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{",
+    });
+    expect(invalidJson.status).toBe(400);
+
+    const invalidAction = await call("/api/action", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "explode" }),
+    });
+    expect(invalidAction.status).toBe(400);
+  });
+});
+
+describe("realtime sync", () => {
+  it("broadcasts state and presence to every connected device", async () => {
+    const first = await openSocket();
+    sockets.push(first.socket);
+    const firstInitial = (await first.waitFor(
+      (message) => message.type === "snapshot" && message.viewers === 1,
+    )) as SnapshotMessage;
+    expect(firstInitial.state.running).toBe(false);
+
+    const second = await openSocket();
+    sockets.push(second.socket);
+    const secondInitial = (await second.waitFor(
+      (message) => message.type === "snapshot",
+    )) as SnapshotMessage;
+    expect(secondInitial.viewers).toBe(2);
+    await first.waitFor(
+      (message) => message.type === "snapshot" && message.viewers === 2,
+    );
+
+    const startResponse = await postAction("start");
+    expect(startResponse.status).toBe(200);
+    const [firstStarted, secondStarted] = (await Promise.all([
+      first.waitFor(
+        (message) => message.type === "snapshot" && message.state.running,
+      ),
+      second.waitFor(
+        (message) => message.type === "snapshot" && message.state.running,
+      ),
+    ])) as SnapshotMessage[];
+    expect(firstStarted.state.startedAt).toBe(secondStarted.state.startedAt);
+    expect(firstStarted.serverNow).toBeTypeOf("number");
+
+    second.socket.send(JSON.stringify({ type: "action", action: "pause" }));
+    const paused = (await first.waitFor(
+      (message) => message.type === "snapshot" && !message.state.running,
+    )) as SnapshotMessage;
+    expect(paused.state.accumulatedMs).toBeGreaterThanOrEqual(0);
+
+    first.socket.send(JSON.stringify({ type: "ping", t: 12345 }));
+    const pong = await first.waitFor((message) => message.type === "pong");
+    expect(pong).toMatchObject({ type: "pong", t: 12345 });
+    if (pong.type === "pong") {
+      expect(pong.serverNow).toBeTypeOf("number");
+    }
+
+    second.socket.close(1000, "bye");
+    await first.waitFor(
+      (message) => message.type === "snapshot" && message.viewers === 1,
+    );
+  });
+});

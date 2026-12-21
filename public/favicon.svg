@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <rect width="64" height="64" rx="14" fill="#11161d" />
+  <text
+    x="32"
+    y="35"
+    text-anchor="middle"
+    dominant-baseline="central"
+    font-family="'Noto Sans CJK JP', 'Hiragino Sans', 'Yu Gothic', sans-serif"
+    font-size="38"
+    font-weight="900"
+    fill="#f3f4ef"
+  >刻</text>
+  <rect x="47" y="47" width="7" height="7" rx="1.5" fill="#d92d22" />
+</svg>

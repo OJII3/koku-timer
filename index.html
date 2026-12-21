@@ -1,0 +1,253 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#f3f4ef" />
+    <meta
+      name="description"
+      content="同じ画面を開く全員でスタート・一時停止できる、タブレット向けの大画面タイマー。5分ごとに赤く光って知らせます。"
+    />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="/icon-192.png" />
+    <title>刻 — 共有タイマー</title>
+  </head>
+  <body>
+    <div
+      class="app"
+      id="app"
+      data-alert="false"
+      data-running="false"
+      data-ready="false"
+      data-connection="connecting"
+      data-pending="false"
+    >
+      <header class="topbar">
+        <div class="brand" aria-label="刻 共有タイマー">
+          <span class="brand__mark" aria-hidden="true">刻</span>
+          <span class="brand__text">
+            <span class="brand__name">KOKU</span>
+            <span class="brand__sub">共有タイマー</span>
+          </span>
+        </div>
+
+        <div class="topbar__tools">
+          <div class="status" id="status" role="status" aria-live="polite">
+            <span class="status__dot" aria-hidden="true"></span>
+            <span id="status-label">接続中…</span>
+            <span class="status__viewers" id="status-viewers" hidden></span>
+          </div>
+
+          <button
+            class="icon-button"
+            id="sound-button"
+            type="button"
+            aria-label="通知音をオフにする"
+            aria-pressed="true"
+            aria-keyshortcuts="M"
+            title="通知音（M）"
+          >
+            <svg
+              class="icon icon--sound-on"
+              viewBox="0 0 24 24"
+              aria-hidden="true"
+            >
+              <path
+                d="M4 9v6h4l5 4V5L8 9H4Z"
+                fill="currentColor"
+                stroke="currentColor"
+                stroke-width="1.5"
+                stroke-linejoin="round"
+              />
+              <path
+                d="M16 9.5a4 4 0 0 1 0 5M18.5 7a7.5 7.5 0 0 1 0 10"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+              />
+            </svg>
+            <svg
+              class="icon icon--sound-off"
+              viewBox="0 0 24 24"
+              aria-hidden="true"
+              hidden
+            >
+              <path
+                d="M4 9v6h4l5 4V5L8 9H4Z"
+                fill="currentColor"
+                stroke="currentColor"
+                stroke-width="1.5"
+                stroke-linejoin="round"
+              />
+              <path
+                d="m16.5 9.5 5 5m0-5-5 5"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+              />
+            </svg>
+          </button>
+
+          <button
+            class="icon-button"
+            id="fullscreen-button"
+            type="button"
+            aria-label="全画面表示"
+            aria-keyshortcuts="F"
+            title="全画面表示（F）"
+          >
+            <svg
+              class="icon icon--fullscreen-enter"
+              viewBox="0 0 24 24"
+              aria-hidden="true"
+            >
+              <path
+                d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="square"
+              />
+            </svg>
+            <svg
+              class="icon icon--fullscreen-exit"
+              viewBox="0 0 24 24"
+              aria-hidden="true"
+              hidden
+            >
+              <path
+                d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="square"
+              />
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <main class="stage">
+        <div class="stage__meta">
+          <span class="phase" id="phase-label">待機中</span>
+          <span
+            class="alert-badge"
+            id="alert-badge"
+            role="status"
+            aria-live="assertive"
+            hidden
+          >
+            5分経過
+          </span>
+        </div>
+
+        <div
+          class="clock"
+          id="clock"
+          role="timer"
+          aria-live="off"
+          aria-label="経過時間 0分0秒"
+        >
+          <span class="clock__text" id="clock-text">00:00</span>
+        </div>
+
+        <div class="meter-block">
+          <div
+            class="meter"
+            id="meter"
+            role="progressbar"
+            aria-label="次の5分までの進み具合"
+            aria-valuemin="0"
+            aria-valuemax="100"
+            aria-valuenow="0"
+          >
+            <div class="meter__fill" id="meter-fill"></div>
+          </div>
+          <div class="meter-info">
+            <span class="meter-info__rule">
+              <span class="rule-swatch" aria-hidden="true"></span>
+              5分ごとに赤く光って知らせます
+            </span>
+            <span class="meter-info__next">
+              次の赤まで
+              <strong id="next-alert-time">05:00</strong>
+            </span>
+          </div>
+        </div>
+      </main>
+
+      <footer class="dock">
+        <button
+          class="primary-button"
+          id="toggle-button"
+          type="button"
+          aria-keyshortcuts="Space"
+          disabled
+        >
+          <span class="primary-button__icon" aria-hidden="true">
+            <svg id="icon-play" viewBox="0 0 24 24">
+              <path
+                d="M8 5.2v13.6L19 12 8 5.2Z"
+                fill="currentColor"
+                stroke="currentColor"
+                stroke-width="1.5"
+                stroke-linejoin="round"
+              />
+            </svg>
+            <svg id="icon-pause" viewBox="0 0 24 24" hidden>
+              <rect x="6.5" y="5" width="4" height="14" rx="1" fill="currentColor" />
+              <rect x="13.5" y="5" width="4" height="14" rx="1" fill="currentColor" />
+            </svg>
+          </span>
+          <span class="primary-button__label" id="toggle-label">スタート</span>
+        </button>
+
+        <button
+          class="secondary-button"
+          id="reset-button"
+          type="button"
+          aria-keyshortcuts="R"
+          disabled
+        >
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path
+              d="M5 12a7 7 0 1 0 2.2-5.1M5 5v4.5h4.5"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+          </svg>
+          <span>リセット</span>
+        </button>
+      </footer>
+    </div>
+
+    <dialog class="confirm" id="reset-dialog" aria-labelledby="reset-title">
+      <form method="dialog" class="confirm__form">
+        <p class="confirm__eyebrow">タイマーをリセット</p>
+        <h2 class="confirm__title" id="reset-title">00:00 に戻しますか？</h2>
+        <p class="confirm__note">
+          接続中のすべての端末で計測が止まり、0 に戻ります。
+        </p>
+        <div class="confirm__actions">
+          <button class="confirm__cancel" type="submit" value="cancel" autofocus>
+            キャンセル
+          </button>
+          <button class="confirm__ok" type="submit" value="confirm">
+            リセットする
+          </button>
+        </div>
+      </form>
+    </dialog>
+
+    <script type="module" src="/src/client/main.ts"></script>
+  </body>
+</html>
