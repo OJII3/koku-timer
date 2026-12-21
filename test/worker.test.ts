@@ -15,7 +15,7 @@ async function call(path: string, init?: RequestInit): Promise<Response> {
 async function postAction(action: TimerAction): Promise<Response> {
   return call("/api/action", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", Origin: ORIGIN },
     body: JSON.stringify({ action }),
   });
 }
@@ -40,7 +40,9 @@ interface Waiter {
 
 async function openSocket(): Promise<TestSocket> {
   const response = await exports.default.fetch(
-    new Request(`${ORIGIN}/api/ws`, { headers: { Upgrade: "websocket" } }),
+    new Request(`${ORIGIN}/api/ws`, {
+      headers: { Upgrade: "websocket", Origin: ORIGIN },
+    }),
   );
   expect(response.status).toBe(101);
   const socket = response.webSocket;
@@ -160,6 +162,42 @@ describe("timer API", () => {
     });
     expect(invalidAction.status).toBe(400);
   });
+
+  it("rejects cross-origin and non-JSON writes", async () => {
+    const crossOrigin = await call("/api/action", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: "https://evil.example",
+      },
+      body: JSON.stringify({ action: "reset" }),
+    });
+    expect(crossOrigin.status).toBe(403);
+
+    const crossOriginSocket = await exports.default.fetch(
+      new Request(`${ORIGIN}/api/ws`, {
+        headers: { Upgrade: "websocket", Origin: "https://evil.example" },
+      }),
+    );
+    expect(crossOriginSocket.status).toBe(403);
+
+    const plainText = await call("/api/action", {
+      method: "POST",
+      headers: { "Content-Type": "text/plain", Origin: ORIGIN },
+      body: JSON.stringify({ action: "reset" }),
+    });
+    expect(plainText.status).toBe(415);
+
+    const noContentType = await call("/api/action", {
+      method: "POST",
+      headers: { Origin: ORIGIN },
+      body: JSON.stringify({ action: "reset" }),
+    });
+    expect(noContentType.status).toBe(415);
+
+    const sameOrigin = await postAction("reset");
+    expect(sameOrigin.status).toBe(200);
+  });
 });
 
 describe("realtime sync", () => {
@@ -211,5 +249,19 @@ describe("realtime sync", () => {
     await first.waitFor(
       (message) => message.type === "snapshot" && message.viewers === 1,
     );
+  });
+
+  it("ignores malformed socket frames and keeps serving valid messages", async () => {
+    const client = await openSocket();
+    sockets.push(client.socket);
+    await client.waitFor((message) => message.type === "snapshot");
+
+    client.socket.send("not json");
+    client.socket.send(JSON.stringify({ type: "action", action: "explode" }));
+    client.socket.send(JSON.stringify({ type: "ping", t: "not-a-number" }));
+    client.socket.send(JSON.stringify({ type: "ping", t: 54321 }));
+
+    const pong = await client.waitFor((message) => message.type === "pong");
+    expect(pong).toMatchObject({ type: "pong", t: 54321 });
   });
 });

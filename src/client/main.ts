@@ -187,11 +187,8 @@ function playConfirmationTone(): void {
 
 function renderSoundButton(): void {
   soundButton.setAttribute("aria-pressed", String(soundEnabled));
-  soundButton.setAttribute(
-    "aria-label",
-    soundEnabled ? "通知音をオフにする" : "通知音をオンにする",
-  );
-  soundButton.title = soundEnabled ? "通知音をオフにする（M）" : "通知音をオンにする（M）";
+  soundButton.setAttribute("aria-label", "通知音");
+  soundButton.title = soundEnabled ? "通知音：オン（M）" : "通知音：オフ（M）";
   soundOnIcon?.toggleAttribute("hidden", !soundEnabled);
   soundOffIcon?.toggleAttribute("hidden", soundEnabled);
 }
@@ -401,10 +398,7 @@ function clearActionTimer(): void {
 function applySnapshot(message: SnapshotMessage): void {
   offsetMs = message.serverNow - Date.now();
   viewers = message.viewers;
-
-  if (!snapshot || message.state.revision >= snapshot.revision) {
-    snapshot = message.state;
-  }
+  snapshot = message.state;
 
   pending = false;
   clearActionTimer();
@@ -611,6 +605,7 @@ window.addEventListener("keydown", (event) => {
     return;
   }
   if (resetDialog.open) return;
+  if (event.repeat) return;
 
   const target = event.target;
   const onInteractive =
@@ -626,7 +621,6 @@ window.addEventListener("keydown", (event) => {
     return;
   }
 
-  if (event.repeat) return;
   const key = event.key.toLowerCase();
   if (key === "r") {
     event.preventDefault();
@@ -694,6 +688,7 @@ document.addEventListener("visibilitychange", () => {
     } else if (socket.readyState === WebSocket.OPEN) {
       sendPing();
     }
+    tick();
   }
   void syncWakeLock();
 });
