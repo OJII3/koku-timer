@@ -21,6 +21,7 @@
       class="app"
       id="app"
       data-alert="false"
+      data-alert-kind="none"
       data-running="false"
       data-ready="false"
       data-connection="connecting"
@@ -146,6 +147,36 @@
           >
             5分経過
           </span>
+          <button
+            class="duration-button"
+            id="duration-button"
+            type="button"
+            aria-label="カウントダウンの時間を設定"
+            aria-keyshortcuts="T"
+            title="設定時間（T）"
+            disabled
+          >
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+              <circle
+                cx="12"
+                cy="12"
+                r="8"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+              />
+              <path
+                d="M12 7.5V12l3 2"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            </svg>
+            <span class="duration-button__label">設定時間</span>
+            <strong id="duration-label">05:00</strong>
+          </button>
         </div>
 
         <div
@@ -153,9 +184,9 @@
           id="clock"
           role="timer"
           aria-live="off"
-          aria-label="経過時間 0分0秒"
+          aria-label="残り時間 5分0秒"
         >
-          <span class="clock__text" id="clock-text">00:00</span>
+          <span class="clock__text" id="clock-text">05:00</span>
         </div>
 
         <div class="meter-block">
@@ -173,10 +204,10 @@
           <div class="meter-info">
             <span class="meter-info__rule">
               <span class="rule-swatch" aria-hidden="true"></span>
-              5分ごとに赤く光って知らせます
+              <span id="rule-label">5分ごとに赤く光って知らせます</span>
             </span>
             <span class="meter-info__next">
-              次の赤まで
+              <span id="next-alert-label">次の赤まで</span>
               <strong id="next-alert-time">05:00</strong>
             </span>
           </div>
@@ -231,12 +262,37 @@
       </footer>
     </div>
 
+    <dialog
+      class="confirm duration-dialog"
+      id="duration-dialog"
+      aria-labelledby="duration-title"
+    >
+      <div class="confirm__form">
+        <p class="confirm__eyebrow">カウントダウン</p>
+        <h2 class="confirm__title" id="duration-title">時間を選ぶ</h2>
+        <p class="confirm__note">
+          スタート前に時間を選べます。5分ごとに赤く光ります。
+        </p>
+        <div
+          class="preset-grid"
+          id="preset-grid"
+          role="group"
+          aria-label="カウントダウンする時間"
+        ></div>
+        <div class="confirm__actions confirm__actions--single">
+          <button class="confirm__cancel" id="duration-cancel" type="button">
+            キャンセル
+          </button>
+        </div>
+      </div>
+    </dialog>
+
     <dialog class="confirm" id="reset-dialog" aria-labelledby="reset-title">
       <form method="dialog" class="confirm__form">
         <p class="confirm__eyebrow">タイマーをリセット</p>
-        <h2 class="confirm__title" id="reset-title">00:00 に戻しますか？</h2>
+        <h2 class="confirm__title" id="reset-title">最初の時間に戻しますか？</h2>
         <p class="confirm__note">
-          接続中のすべての端末で計測が止まり、0 に戻ります。
+          接続中のすべての端末で計測が止まり、設定した時間に戻ります。
         </p>
         <div class="confirm__actions">
           <button class="confirm__cancel" type="submit" value="cancel" autofocus>

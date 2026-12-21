@@ -4,13 +4,15 @@ import "@fontsource/zen-kaku-gothic-new/japanese-700.css";
 import "@fontsource/zen-kaku-gothic-new/japanese-900.css";
 import "./styles.css";
 import {
-  elapsedAt,
+  DURATION_PRESETS_MINUTES,
   formatClock,
-  getAlertInfo,
+  getCountdownInfo,
+  isFinished,
+  type AlertKind,
   type ClientMessage,
   type ServerMessage,
   type SnapshotMessage,
-  type TimerAction,
+  type TimerRequest,
   type TimerState,
 } from "../shared/timer.ts";
 
@@ -27,8 +29,12 @@ const clock = byId<HTMLDivElement>("clock");
 const clockText = byId<HTMLSpanElement>("clock-text");
 const phaseLabel = byId<HTMLSpanElement>("phase-label");
 const alertBadge = byId<HTMLSpanElement>("alert-badge");
+const durationButton = byId<HTMLButtonElement>("duration-button");
+const durationLabel = byId<HTMLElement>("duration-label");
 const meter = byId<HTMLDivElement>("meter");
 const meterFill = byId<HTMLDivElement>("meter-fill");
+const ruleLabel = byId<HTMLSpanElement>("rule-label");
+const nextAlertLabel = byId<HTMLSpanElement>("next-alert-label");
 const nextAlertTime = byId<HTMLElement>("next-alert-time");
 const statusLabel = byId<HTMLSpanElement>("status-label");
 const statusViewers = byId<HTMLSpanElement>("status-viewers");
@@ -48,6 +54,9 @@ const iconPlay = byId<SVGElement>("icon-play");
 const iconPause = byId<SVGElement>("icon-pause");
 const resetButton = byId<HTMLButtonElement>("reset-button");
 const resetDialog = byId<HTMLDialogElement>("reset-dialog");
+const durationDialog = byId<HTMLDialogElement>("duration-dialog");
+const presetGrid = byId<HTMLDivElement>("preset-grid");
+const durationCancel = byId<HTMLButtonElement>("duration-cancel");
 
 const SOUND_STORAGE_KEY = "koku-timer:sound";
 const PING_INTERVAL_MS = 20_000;
@@ -58,8 +67,6 @@ let offsetMs = 0;
 let viewers = 0;
 let connection: Connection = "connecting";
 let pending = false;
-let alertActive = false;
-let lastMilestone: number | null = null;
 
 let socket: WebSocket | null = null;
 let reconnectTimer: number | undefined;
@@ -72,12 +79,18 @@ let lastClockText = "";
 let lastClockDigits = 0;
 let lastPhaseText = "";
 let lastToggleLabel = "";
+let lastDurationLabel = "";
+let lastRuleText = "";
+let lastNextAlertLabel = "";
 let lastMeterPercent = -1;
 let lastNextAlertText = "";
+let lastAlertKind: AlertKind | null = null;
+let previousMilestone: number | null = null;
 let lastRenderedConnection: Connection | null = null;
 let lastRenderedRunning: boolean | null = null;
 let lastRenderedReady: boolean | null = null;
 let lastRenderedPending: boolean | null = null;
+let lastDurationButtonDisabled: boolean | null = null;
 
 function readSoundPreference(): boolean {
   try {
@@ -129,16 +142,21 @@ function unlockAudio(): void {
   ensureAudioContext();
 }
 
-function playChime(): void {
+function playChime(kind: Exclude<AlertKind, "none">): void {
   if (!soundEnabled) return;
   const context = ensureAudioContext();
   if (!context) return;
 
+  const notes =
+    kind === "timeup"
+      ? [880, 1108.73, 1318.51, 880, 1318.51]
+      : [880, 1108.73, 1318.51];
+  const spacing = kind === "timeup" ? 0.16 : 0.17;
+
   const schedule = () => {
     const start = context.currentTime + 0.04;
-    const notes = [880, 1108.73, 1318.51];
     notes.forEach((frequency, index) => {
-      const noteStart = start + index * 0.17;
+      const noteStart = start + index * spacing;
       const oscillator = context.createOscillator();
       const gain = context.createGain();
       oscillator.type = "sine";
@@ -249,6 +267,35 @@ function scheduleFitClock(): void {
   fitFrame = window.requestAnimationFrame(fitClock);
 }
 
+function buildPresetButtons(): void {
+  for (const minutes of DURATION_PRESETS_MINUTES) {
+    const durationMs = minutes * 60_000;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "preset-button";
+    button.dataset.durationMs = String(durationMs);
+    button.textContent = `${minutes}分`;
+    button.addEventListener("click", () => {
+      if (pending) return;
+      closeDurationDialog();
+      sendRequest({ action: "setDuration", durationMs });
+    });
+    presetGrid.appendChild(button);
+  }
+}
+
+function renderPresetSelection(): void {
+  for (const button of presetGrid.querySelectorAll<HTMLButtonElement>(
+    ".preset-button",
+  )) {
+    const selected =
+      snapshot !== null &&
+      Number(button.dataset.durationMs) === snapshot.durationMs;
+    button.classList.toggle("is-selected", selected);
+    button.setAttribute("aria-pressed", String(selected));
+  }
+}
+
 function updateControls(): void {
   const ready = snapshot !== null;
   if (lastRenderedReady !== ready) {
@@ -267,6 +314,23 @@ function updateControls(): void {
     !canReachServer ||
     pending ||
     (snapshot !== null && !snapshot.running && snapshot.accumulatedMs === 0);
+
+  const durationLocked =
+    snapshot !== null &&
+    (snapshot.running ||
+      (snapshot.accumulatedMs > 0 && !isFinished(snapshot)));
+  const durationDisabled = !canReachServer || pending || durationLocked;
+  if (lastDurationButtonDisabled !== durationDisabled) {
+    lastDurationButtonDisabled = durationDisabled;
+    durationButton.disabled = durationDisabled;
+  }
+  const durationTitle =
+    durationLocked && canReachServer && !pending
+      ? "リセットすると時間を変更できます"
+      : "設定時間（T）";
+  if (durationButton.title !== durationTitle) {
+    durationButton.title = durationTitle;
+  }
 }
 
 function renderConnection(): void {
@@ -297,6 +361,7 @@ function renderConnection(): void {
 function getToggleLabel(): string {
   if (!snapshot) return "スタート";
   if (snapshot.running) return "一時停止";
+  if (isFinished(snapshot)) return "もう一度";
   return snapshot.accumulatedMs > 0 ? "再開" : "スタート";
 }
 
@@ -316,76 +381,115 @@ function renderState(): void {
     toggleButton.setAttribute("aria-label", label);
   }
 
+  const durationText = snapshot ? formatClock(snapshot.durationMs) : "05:00";
+  if (lastDurationLabel !== durationText) {
+    lastDurationLabel = durationText;
+    durationLabel.textContent = durationText;
+    durationButton.setAttribute(
+      "aria-label",
+      `カウントダウンの時間を設定（現在 ${durationText}）`,
+    );
+  }
+
   updateControls();
   void syncWakeLock();
 }
 
-function setAlertActive(active: boolean): void {
-  if (alertActive === active) return;
-  alertActive = active;
+function setAlertKind(kind: AlertKind): void {
+  if (lastAlertKind === kind) return;
+  lastAlertKind = kind;
+  const active = kind !== "none";
   app.dataset.alert = String(active);
+  app.dataset.alertKind = kind;
   phaseLabel.hidden = active;
   alertBadge.hidden = !active;
+  if (active) {
+    alertBadge.textContent = kind === "timeup" ? "時間です" : "5分経過";
+  }
 }
 
 function tick(): void {
   if (!snapshot) return;
 
   const now = Date.now() + offsetMs;
-  const elapsed = elapsedAt(snapshot, now);
+  const info = getCountdownInfo(snapshot, now);
   const running = snapshot.running;
-  const info = getAlertInfo(elapsed, running);
+  const finished = isFinished(snapshot);
 
-  const clockValue = formatClock(elapsed);
+  const clockValue = formatClock(info.remainingMs);
   if (lastClockText !== clockValue) {
     lastClockText = clockValue;
     clockText.textContent = clockValue;
-    const totalSeconds = Math.floor(elapsed / 1000);
+    const totalSeconds = Math.floor(info.remainingMs / 1000);
     const minutes = Math.floor(totalSeconds / 60);
     const seconds = totalSeconds % 60;
-    clock.setAttribute("aria-label", `経過時間 ${minutes}分${seconds}秒`);
+    clock.setAttribute("aria-label", `残り時間 ${minutes}分${seconds}秒`);
     if (lastClockDigits !== clockValue.length) {
       lastClockDigits = clockValue.length;
       scheduleFitClock();
     }
   }
 
-  setAlertActive(info.alert);
+  const previousKind = lastAlertKind;
+  setAlertKind(info.kind);
 
-  const phaseText = info.alert
-    ? "5分経過"
-    : running
-      ? "計測中"
-      : elapsed > 0
-        ? "一時停止中"
-        : "待機中";
+  const phaseText =
+    info.kind === "timeup"
+      ? "時間です"
+      : info.kind === "periodic"
+        ? "5分経過"
+        : running
+          ? "カウントダウン中"
+          : snapshot.accumulatedMs > 0 && !finished
+            ? "一時停止中"
+            : "待機中";
   if (lastPhaseText !== phaseText) {
     lastPhaseText = phaseText;
     phaseLabel.textContent = phaseText;
   }
 
-  const percent = Math.min(100, Math.max(0, info.cycleProgress * 100));
+  const percent = Math.min(100, Math.max(0, info.meterProgress * 100));
   if (lastMeterPercent !== percent) {
     lastMeterPercent = percent;
     meterFill.style.width = `${percent}%`;
     meter.setAttribute("aria-valuenow", String(Math.round(percent)));
   }
 
-  const nextText = formatClock(Math.ceil(info.untilNextMs / 1000) * 1000);
+  const ruleText =
+    info.kind === "timeup"
+      ? "時間になりました。もう一度押すと再スタート"
+      : info.kind === "periodic"
+        ? "5分経過。そのまま続けられます"
+        : "5分ごとに赤く光って知らせます";
+  if (lastRuleText !== ruleText) {
+    lastRuleText = ruleText;
+    ruleLabel.textContent = ruleText;
+  }
+
+  const nextLabel = info.kind === "timeup" ? "終了" : "次の赤まで";
+  if (lastNextAlertLabel !== nextLabel) {
+    lastNextAlertLabel = nextLabel;
+    nextAlertLabel.textContent = nextLabel;
+  }
+
+  const nextText = formatClock(Math.ceil(info.nextAlertInMs / 1000) * 1000);
   if (lastNextAlertText !== nextText) {
     lastNextAlertText = nextText;
     nextAlertTime.textContent = nextText;
   }
 
-  if (
-    running &&
-    lastMilestone !== null &&
-    info.milestone > lastMilestone &&
-    info.alert
-  ) {
-    playChime();
+  if (previousKind !== null) {
+    if (info.kind === "timeup" && previousKind !== "timeup") {
+      playChime("timeup");
+    } else if (
+      info.kind === "periodic" &&
+      previousMilestone !== null &&
+      info.milestone > previousMilestone
+    ) {
+      playChime("periodic");
+    }
   }
-  lastMilestone = info.milestone;
+  previousMilestone = info.milestone;
 }
 
 function clearActionTimer(): void {
@@ -528,7 +632,7 @@ function connect(): void {
   });
 }
 
-function sendAction(action: TimerAction): void {
+function sendRequest(request: TimerRequest): void {
   if (!snapshot || connection !== "online" || pending) return;
   if (!socket || socket.readyState !== WebSocket.OPEN) {
     const staleSocket = socket;
@@ -547,7 +651,14 @@ function sendAction(action: TimerAction): void {
   pending = true;
   updateControls();
 
-  const message: ClientMessage = { type: "action", action };
+  const message: ClientMessage =
+    request.action === "setDuration"
+      ? {
+          type: "action",
+          action: "setDuration",
+          durationMs: request.durationMs,
+        }
+      : { type: "action", action: request.action };
   try {
     socket.send(JSON.stringify(message));
   } catch {
@@ -586,14 +697,38 @@ function openResetDialog(): void {
   }
 }
 
+function closeDurationDialog(): void {
+  if (durationDialog.open) {
+    durationDialog.close("cancel");
+  } else {
+    durationDialog.removeAttribute("open");
+  }
+}
+
+function openDurationDialog(): void {
+  if (durationButton.disabled) return;
+  renderPresetSelection();
+  if (typeof durationDialog.showModal === "function") {
+    durationDialog.showModal();
+  } else {
+    durationDialog.setAttribute("open", "");
+  }
+}
+
 toggleButton.addEventListener("click", () => {
-  sendAction("toggle");
+  sendRequest({ action: "toggle" });
 });
 
 resetButton.addEventListener("click", openResetDialog);
+durationButton.addEventListener("click", openDurationDialog);
+durationCancel.addEventListener("click", closeDurationDialog);
+
+durationDialog.addEventListener("click", (event) => {
+  if (event.target === durationDialog) closeDurationDialog();
+});
 
 resetDialog.addEventListener("close", () => {
-  if (resetDialog.returnValue === "confirm") sendAction("reset");
+  if (resetDialog.returnValue === "confirm") sendRequest({ action: "reset" });
 });
 
 resetDialog.addEventListener("click", (event) => {
@@ -604,7 +739,7 @@ window.addEventListener("keydown", (event) => {
   if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) {
     return;
   }
-  if (resetDialog.open) return;
+  if (resetDialog.open || durationDialog.open) return;
   if (event.repeat) return;
 
   const target = event.target;
@@ -617,7 +752,9 @@ window.addEventListener("keydown", (event) => {
   if (event.code === "Space") {
     if (onInteractive) return;
     event.preventDefault();
-    if (!toggleButton.disabled && !pending) sendAction("toggle");
+    if (!toggleButton.disabled && !pending) {
+      sendRequest({ action: "toggle" });
+    }
     return;
   }
 
@@ -625,6 +762,9 @@ window.addEventListener("keydown", (event) => {
   if (key === "r") {
     event.preventDefault();
     openResetDialog();
+  } else if (key === "t") {
+    event.preventDefault();
+    openDurationDialog();
   } else if (key === "f") {
     event.preventDefault();
     fullscreenButton.click();
@@ -701,6 +841,8 @@ window.addEventListener("online", () => {
   }
   if (!socket || socket.readyState > WebSocket.OPEN) connect();
 });
+
+buildPresetButtons();
 
 new ResizeObserver(scheduleFitClock).observe(clock);
 document.fonts?.ready.then(scheduleFitClock).catch(() => {});

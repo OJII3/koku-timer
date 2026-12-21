@@ -275,7 +275,66 @@ button {
 .stage__meta {
   display: flex;
   align-items: center;
+  gap: 10px;
   min-height: clamp(26px, 3.8vh, 36px);
+}
+
+.duration-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  margin-left: auto;
+  padding: 0 14px;
+  border: 1.5px solid var(--line-strong);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--fg);
+  font-family: var(--font-jp);
+  font-size: clamp(12px, 1.55vw, 14px);
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 160ms ease,
+    border-color 160ms ease,
+    color 160ms ease,
+    opacity 160ms ease;
+}
+
+.duration-button .icon {
+  flex: none;
+  width: 18px;
+  height: 18px;
+}
+
+.duration-button__label {
+  color: var(--muted);
+  transition: color 160ms ease;
+}
+
+.duration-button strong {
+  font-family: var(--font-display);
+  font-size: 1.5em;
+  font-variant-numeric: tabular-nums lining-nums;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+}
+
+.duration-button:hover:not(:disabled) {
+  border-color: var(--fg);
+  background: var(--fg);
+  color: var(--bg);
+}
+
+.duration-button:hover:not(:disabled) .duration-button__label {
+  color: inherit;
+}
+
+.duration-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.38;
 }
 
 .phase {
@@ -335,6 +394,7 @@ button {
   min-width: 0;
   min-height: 0;
   color: var(--fg);
+  pointer-events: none;
   transition: opacity 240ms ease;
 }
 
@@ -354,7 +414,6 @@ button {
   letter-spacing: -0.015em;
   line-height: 0.78;
   white-space: nowrap;
-  will-change: font-size;
 }
 
 .meter-block {
@@ -623,6 +682,60 @@ button {
   margin-top: 12px;
 }
 
+.duration-dialog {
+  width: min(560px, calc(100vw - 32px));
+}
+
+.preset-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(92px, 1fr));
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.preset-button {
+  min-height: clamp(64px, 9vh, 84px);
+  padding: 0 8px;
+  border: 2px solid rgba(17, 22, 29, 0.18);
+  border-radius: 14px;
+  background: var(--white);
+  color: var(--ink);
+  font-family: var(--font-display);
+  font-size: clamp(26px, 4vw, 34px);
+  font-variant-numeric: tabular-nums lining-nums;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    background-color 150ms ease,
+    border-color 150ms ease,
+    color 150ms ease,
+    filter 150ms ease,
+    transform 100ms ease;
+}
+
+.preset-button:hover {
+  border-color: var(--ink);
+  background: var(--enamel);
+}
+
+.preset-button:active {
+  transform: scale(0.97);
+}
+
+.preset-button.is-selected {
+  border-color: var(--cobalt);
+  background: var(--cobalt);
+  color: var(--white);
+}
+
+.preset-button.is-selected:hover {
+  border-color: var(--cobalt);
+  background: var(--cobalt);
+  filter: brightness(1.06);
+}
+
 .confirm__cancel,
 .confirm__ok {
   flex: 1;
@@ -756,6 +869,34 @@ button {
 
   .stage__meta {
     min-height: 22px;
+  }
+
+  .duration-button {
+    min-height: 36px;
+    padding: 0 10px;
+  }
+
+  .duration-dialog .confirm__form {
+    gap: 8px;
+    padding: 18px 24px;
+  }
+
+  .duration-dialog .confirm__note {
+    font-size: 13px;
+    line-height: 1.5;
+  }
+
+  .preset-grid {
+    gap: 8px;
+  }
+
+  .preset-button {
+    min-height: 52px;
+    font-size: 24px;
+  }
+
+  .confirm__actions {
+    margin-top: 4px;
   }
 
   .meter-block {
