@@ -1,0 +1,25 @@
+{
+  "name": "koku-timer",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "cf dev",
+    "build": "cf build",
+    "deploy": "cf deploy",
+    "check": "cf workers types && tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "@fontsource/barlow-semi-condensed": "^5.3.1",
+    "@fontsource/zen-kaku-gothic-new": "^5.3.2"
+  },
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "^2.2.2",
+    "@cloudflare/vitest-plugin": "^1.13.2",
+    "cf": "^1.3.0",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.5",
+    "vitest": "^5.1.2"
+  }
+}
