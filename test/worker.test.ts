@@ -1,23 +1,30 @@
 import { exports } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type {
-  ServerMessage,
-  SnapshotMessage,
-  TimerAction,
+import {
+  DEFAULT_DURATION_MS,
+  type ServerMessage,
+  type SnapshotMessage,
+  type TimerAction,
+  type TimerRequest,
 } from "../src/shared/timer.ts";
 
 const ORIGIN = "https://koku.test";
+const MINUTE = 60_000;
 
 async function call(path: string, init?: RequestInit): Promise<Response> {
   return exports.default.fetch(new Request(`${ORIGIN}${path}`, init));
 }
 
-async function postAction(action: TimerAction): Promise<Response> {
+async function postRequest(request: TimerRequest): Promise<Response> {
   return call("/api/action", {
     method: "POST",
     headers: { "Content-Type": "application/json", Origin: ORIGIN },
-    body: JSON.stringify({ action }),
+    body: JSON.stringify(request),
   });
+}
+
+async function postAction(action: TimerAction): Promise<Response> {
+  return postRequest({ action });
 }
 
 async function readSnapshot(response: Response): Promise<SnapshotMessage> {
@@ -92,6 +99,13 @@ async function openSocket(): Promise<TestSocket> {
 
 beforeEach(async () => {
   await postAction("reset");
+  const current = await readSnapshot(await call("/api/state"));
+  if (current.state.durationMs !== DEFAULT_DURATION_MS) {
+    await postRequest({
+      action: "setDuration",
+      durationMs: DEFAULT_DURATION_MS,
+    });
+  }
 });
 
 const sockets: WebSocket[] = [];
@@ -113,6 +127,7 @@ describe("timer API", () => {
     expect(initialResponse.headers.get("Cache-Control")).toBe("no-store");
     const initial = await readSnapshot(initialResponse);
     expect(initial.state).toEqual({
+      durationMs: DEFAULT_DURATION_MS,
       running: false,
       startedAt: null,
       accumulatedMs: 0,
@@ -139,7 +154,48 @@ describe("timer API", () => {
     const reset = await readSnapshot(resetResponse);
     expect(reset.state.running).toBe(false);
     expect(reset.state.accumulatedMs).toBe(0);
+    expect(reset.state.durationMs).toBe(DEFAULT_DURATION_MS);
     expect(reset.state.revision).toBeGreaterThan(paused.state.revision);
+  });
+
+  it("changes the countdown duration and finishes automatically at zero", async () => {
+    const changedResponse = await postRequest({
+      action: "setDuration",
+      durationMs: 15 * MINUTE,
+    });
+    expect(changedResponse.status).toBe(200);
+    const changed = await readSnapshot(changedResponse);
+    expect(changed.state).toMatchObject({
+      durationMs: 15 * MINUTE,
+      running: false,
+      accumulatedMs: 0,
+    });
+
+    const runningResponse = await postAction("start");
+    const running = await readSnapshot(runningResponse);
+    expect(running.state.running).toBe(true);
+    const locked = await readSnapshot(
+      await postRequest({ action: "setDuration", durationMs: 30 * MINUTE }),
+    );
+    expect(locked.state.durationMs).toBe(15 * MINUTE);
+    expect(locked.state.running).toBe(true);
+
+    const stopped = await readSnapshot(await postAction("reset"));
+    expect(stopped.state.durationMs).toBe(15 * MINUTE);
+
+    const configured = await readSnapshot(
+      await postRequest({ action: "setDuration", durationMs: 1_000 }),
+    );
+    expect(configured.state.durationMs).toBe(1_000);
+    const shortStarted = await readSnapshot(await postAction("start"));
+    expect(shortStarted.state.running).toBe(true);
+
+    await new Promise((resolve) => setTimeout(resolve, 1_400));
+    const finished = await readSnapshot(await call("/api/state"));
+    expect(finished.state.running).toBe(false);
+    expect(finished.state.startedAt).toBeNull();
+    expect(finished.state.accumulatedMs).toBe(1_000);
+    expect(finished.state.revision).toBeGreaterThan(shortStarted.state.revision);
   });
 
   it("rejects malformed requests", async () => {
@@ -161,6 +217,13 @@ describe("timer API", () => {
       body: JSON.stringify({ action: "explode" }),
     });
     expect(invalidAction.status).toBe(400);
+
+    const invalidDuration = await call("/api/action", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "setDuration", durationMs: 0 }),
+    });
+    expect(invalidDuration.status).toBe(400);
   });
 
   it("rejects cross-origin and non-JSON writes", async () => {
@@ -219,6 +282,26 @@ describe("realtime sync", () => {
       (message) => message.type === "snapshot" && message.viewers === 2,
     );
 
+    first.socket.send(
+      JSON.stringify({
+        type: "action",
+        action: "setDuration",
+        durationMs: 10 * MINUTE,
+      }),
+    );
+    const [firstConfigured, secondConfigured] = (await Promise.all([
+      first.waitFor(
+        (message) =>
+          message.type === "snapshot" && message.state.durationMs === 10 * MINUTE,
+      ),
+      second.waitFor(
+        (message) =>
+          message.type === "snapshot" && message.state.durationMs === 10 * MINUTE,
+      ),
+    ])) as SnapshotMessage[];
+    expect(firstConfigured.state.running).toBe(false);
+    expect(secondConfigured.state.accumulatedMs).toBe(0);
+
     const startResponse = await postAction("start");
     expect(startResponse.status).toBe(200);
     const [firstStarted, secondStarted] = (await Promise.all([
@@ -258,6 +341,9 @@ describe("realtime sync", () => {
 
     client.socket.send("not json");
     client.socket.send(JSON.stringify({ type: "action", action: "explode" }));
+    client.socket.send(
+      JSON.stringify({ type: "action", action: "setDuration", durationMs: 0 }),
+    );
     client.socket.send(JSON.stringify({ type: "ping", t: "not-a-number" }));
     client.socket.send(JSON.stringify({ type: "ping", t: 54321 }));
 

@@ -1,13 +1,14 @@
 import { DurableObject } from "cloudflare:workers";
 import {
-  applyTimerAction,
+  applyTimerRequest,
   createInitialTimerState,
-  isTimerAction,
+  elapsedAt,
   normalizeTimerState,
+  parseTimerRequest,
   type ClientMessage,
   type PongMessage,
   type SnapshotMessage,
-  type TimerAction,
+  type TimerRequest,
   type TimerSnapshot,
   type TimerState,
 } from "./shared/timer.ts";
@@ -96,13 +97,49 @@ export class TimerRoom extends DurableObject {
     }
   }
 
-  private async applyAction(action: TimerAction): Promise<void> {
+  private async syncAlarm(state: TimerState): Promise<void> {
+    if (!state.running || state.startedAt === null) {
+      await this.ctx.storage.deleteAlarm();
+      return;
+    }
+    const deadline =
+      state.startedAt + Math.max(0, state.durationMs - state.accumulatedMs);
+    await this.ctx.storage.setAlarm(deadline);
+  }
+
+  private async applyRequest(request: TimerRequest): Promise<void> {
     const current = await this.readState();
-    const next = applyTimerAction(current, action, Date.now());
+    const next = applyTimerRequest(current, request, Date.now());
     if (next !== current) {
       this.timerState = next;
       await this.ctx.storage.put(STORAGE_KEY, next);
+      await this.syncAlarm(next);
+    } else if (request.action === "start") {
+      await this.syncAlarm(current);
     }
+    await this.broadcast();
+  }
+
+  async alarm(): Promise<void> {
+    const current = await this.readState();
+    if (!current.running || current.startedAt === null) return;
+
+    const now = Date.now();
+    if (elapsedAt(current, now) < current.durationMs) {
+      await this.syncAlarm(current);
+      return;
+    }
+
+    const finished: TimerState = {
+      ...current,
+      running: false,
+      startedAt: null,
+      accumulatedMs: current.durationMs,
+      revision: current.revision + 1,
+    };
+    this.timerState = finished;
+    await this.ctx.storage.put(STORAGE_KEY, finished);
+    await this.ctx.storage.deleteAlarm();
     await this.broadcast();
   }
 
@@ -127,17 +164,14 @@ export class TimerRoom extends DurableObject {
       } catch {
         return json({ error: "invalid_json" }, 400);
       }
-      const action =
-        typeof body === "object" && body !== null
-          ? (body as { action?: unknown }).action
-          : undefined;
-      if (!isTimerAction(action)) {
-        return json({ error: "invalid_action" }, 400);
+      const timerRequest = parseTimerRequest(body);
+      if (!timerRequest) {
+        return json({ error: "invalid_request" }, 400);
       }
       if (!this.takeActionSlot()) {
         return json({ error: "rate_limited" }, 429, { "Retry-After": "1" });
       }
-      await this.applyAction(action);
+      await this.applyRequest(timerRequest);
       const state = await this.readState();
       return json(this.snapshot(state));
     }
@@ -190,12 +224,11 @@ export class TimerRoom extends DurableObject {
       return;
     }
 
-    if (
-      incoming.type === "action" &&
-      isTimerAction(incoming.action) &&
-      this.takeActionSlot()
-    ) {
-      await this.applyAction(incoming.action);
+    if (incoming.type === "action") {
+      const timerRequest = parseTimerRequest(incoming);
+      if (timerRequest && this.takeActionSlot()) {
+        await this.applyRequest(timerRequest);
+      }
     }
   }
 
