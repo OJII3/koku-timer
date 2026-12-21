@@ -2,7 +2,7 @@
 
 タブレットの大画面で使うことを想定した共有タイマーです。同じ URL を開いている端末はすべて同じ時刻を表示し、どの端末からでもスタート、一時停止、リセットできます。Cloudflare Workers と Durable Objects で動きます。
 
-公開 URL: <https://koku-timer.tuatmcc-com.workers.dev>
+公開 URL: <https://koku-timer.ojii3-cloudflare-workers-test.workers.dev>
 
 ![待機中の画面](docs/screenshot.png)
 
