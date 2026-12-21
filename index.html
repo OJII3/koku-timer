@@ -27,12 +27,13 @@
       data-pending="false"
     >
       <header class="topbar">
-        <div class="brand" aria-label="刻 共有タイマー">
+        <div class="brand">
           <span class="brand__mark" aria-hidden="true">刻</span>
-          <span class="brand__text">
+          <span class="brand__text" aria-hidden="true">
             <span class="brand__name">KOKU</span>
             <span class="brand__sub">共有タイマー</span>
           </span>
+          <span class="sr-only">刻 共有タイマー</span>
         </div>
 
         <div class="topbar__tools">
@@ -46,10 +47,10 @@
             class="icon-button"
             id="sound-button"
             type="button"
-            aria-label="通知音をオフにする"
+            aria-label="通知音"
             aria-pressed="true"
             aria-keyshortcuts="M"
-            title="通知音（M）"
+            title="通知音：オン（M）"
           >
             <svg
               class="icon icon--sound-on"

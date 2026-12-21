@@ -14,16 +14,55 @@ import {
 
 const ROOM_NAME = "main";
 const STORAGE_KEY = "timer-state";
+const ACTION_LIMIT_PER_SECOND = 20;
 
-function json(data: unknown, status = 200): Response {
+function json(
+  data: unknown,
+  status = 200,
+  extraHeaders: Record<string, string> = {},
+): Response {
   return Response.json(data, {
     status,
-    headers: { "Cache-Control": "no-store" },
+    headers: {
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+      ...extraHeaders,
+    },
   });
+}
+
+function isSameOriginRequest(request: Request): boolean {
+  const origin = request.headers.get("Origin");
+  if (origin === null) return true;
+  try {
+    return new URL(origin).origin === new URL(request.url).origin;
+  } catch {
+    return false;
+  }
+}
+
+function hasJsonContentType(request: Request): boolean {
+  const contentType = request.headers.get("Content-Type");
+  if (contentType === null) return false;
+  return contentType.split(";")[0]?.trim().toLowerCase() === "application/json";
+}
+
+function normalizeCloseCode(code: number): number {
+  if (code === 1000 || (code >= 3000 && code < 5000)) return code;
+  return 1000;
 }
 
 export class TimerRoom extends DurableObject {
   private timerState: TimerState | null = null;
+  private actionTimes: number[] = [];
+
+  private takeActionSlot(): boolean {
+    const now = Date.now();
+    this.actionTimes = this.actionTimes.filter((time) => now - time < 1_000);
+    if (this.actionTimes.length >= ACTION_LIMIT_PER_SECOND) return false;
+    this.actionTimes.push(now);
+    return true;
+  }
 
   private async readState(): Promise<TimerState> {
     if (this.timerState) return this.timerState;
@@ -95,6 +134,9 @@ export class TimerRoom extends DurableObject {
       if (!isTimerAction(action)) {
         return json({ error: "invalid_action" }, 400);
       }
+      if (!this.takeActionSlot()) {
+        return json({ error: "rate_limited" }, 429, { "Retry-After": "1" });
+      }
       await this.applyAction(action);
       const state = await this.readState();
       return json(this.snapshot(state));
@@ -148,7 +190,11 @@ export class TimerRoom extends DurableObject {
       return;
     }
 
-    if (incoming.type === "action" && isTimerAction(incoming.action)) {
+    if (
+      incoming.type === "action" &&
+      isTimerAction(incoming.action) &&
+      this.takeActionSlot()
+    ) {
       await this.applyAction(incoming.action);
     }
   }
@@ -158,16 +204,22 @@ export class TimerRoom extends DurableObject {
     code: number,
     reason: string,
   ): Promise<void> {
-    if (
-      code >= 1000 &&
-      code < 5000 &&
-      ![1004, 1005, 1006, 1015].includes(code)
-    ) {
-      socket.close(code, reason);
-    } else {
-      socket.close();
+    try {
+      const safeCode = normalizeCloseCode(code);
+      if (safeCode === code) {
+        socket.close(safeCode, reason);
+      } else {
+        socket.close(1000);
+      }
+    } catch {
+      try {
+        socket.close();
+      } catch {
+        // The runtime may already have closed the socket.
+      }
+    } finally {
+      await this.broadcast();
     }
-    await this.broadcast();
   }
 
   async webSocketError(socket: WebSocket): Promise<void> {
@@ -195,12 +247,21 @@ export default {
       if (request.method !== "POST") {
         return json({ error: "method_not_allowed" }, 405);
       }
+      if (!isSameOriginRequest(request)) {
+        return json({ error: "forbidden_origin" }, 403);
+      }
+      if (!hasJsonContentType(request)) {
+        return json({ error: "unsupported_media_type" }, 415);
+      }
       return ctx.exports.TimerRoom.getByName(ROOM_NAME).fetch(request);
     }
 
     if (url.pathname === "/api/ws") {
       if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
         return json({ error: "upgrade_required" }, 426);
+      }
+      if (!isSameOriginRequest(request)) {
+        return json({ error: "forbidden_origin" }, 403);
       }
       return ctx.exports.TimerRoom.getByName(ROOM_NAME).fetch(request);
     }
