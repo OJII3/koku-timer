@@ -703,11 +703,6 @@ button {
     padding: 0 10px;
     gap: 6px;
   }
-
-  .icon-button {
-    width: 40px;
-    height: 40px;
-  }
 }
 
 @media (max-width: 420px) {
